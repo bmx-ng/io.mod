@@ -49,15 +49,18 @@ Watcher_CAPI* find_callback( efsw_watcher watcher, efsw_pfn_fileaction_callback 
 	return NULL;
 }
 
-void remove_callback( efsw_watcher watcher ) {
+static std::vector<Watcher_CAPI*> detach_callbacks( efsw_watcher watcher ) {
 	efsw::Lock l( g_callbacksMutex );
-	auto found = std::find_if( g_callbacks.begin(), g_callbacks.end(),
-							   [watcher]( Watcher_CAPI* cb ) { return cb->mWatcher == watcher; } );
-	if ( found != g_callbacks.end() ) {
-		Watcher_CAPI* callback = *found;
-		delete callback;
-		g_callbacks.erase( found );
+	std::vector<Watcher_CAPI*> detached;
+	for ( auto it = g_callbacks.begin(); it != g_callbacks.end(); ) {
+		if ( ( *it )->mWatcher == watcher ) {
+			detached.push_back( *it );
+			it = g_callbacks.erase( it );
+		} else {
+			++it;
+		}
 	}
+	return detached;
 }
 
 /*************************************************************************************************/
@@ -66,8 +69,12 @@ efsw_watcher efsw_create( int generic_mode ) {
 }
 
 void efsw_release( efsw_watcher watcher ) {
-	remove_callback( watcher );
+	// Keep every listener alive until the backend has drained its callbacks.
+	// Do not hold the registry mutex while waiting for the backend.
+	auto callbacks = detach_callbacks( watcher );
 	delete (efsw::FileWatcher*)watcher;
+	for ( auto callback : callbacks )
+		delete callback;
 }
 
 const char* efsw_getlasterror() {

@@ -11,19 +11,46 @@ WatcherFSEvents::WatcherFSEvents() :
 	Watcher(), FWatcher( NULL ), FSStream( NULL ), WatcherGen( NULL ) {}
 
 WatcherFSEvents::~WatcherFSEvents() {
-	if ( NULL != FSStream ) {
-		FSEventStreamStop( FSStream );
-		FSEventStreamInvalidate( FSStream );
+	if ( FSStream )
 		FSEventStreamRelease( FSStream );
-	}
-
+	if ( queue )
+		dispatch_release( queue );
 	efSAFE_DELETE( WatcherGen );
 }
 
-void WatcherFSEvents::init() {
+void WatcherFSEvents::close() {
+	FSEventStreamStop( FSStream );
+	FSEventStreamInvalidate( FSStream );
+
+	// Keep the entire context alive until the current event batch returns.
+	if ( dispatch_get_specific( this ) == this ) {
+		// A native listener removed its own watch. Suppress further deliveries
+		// in this batch and finish destruction on the serial queue.
+		Listener = nullptr;
+		dispatch_async_f( queue, this, []( void* ctx ) {
+			delete static_cast<WatcherFSEvents*>( ctx );
+		} );
+	} else {
+		dispatch_sync_f( queue, nullptr, []( void* ) {} );
+		delete this;
+	}
+}
+
+bool WatcherFSEvents::init() {
+	queue = dispatch_queue_create( "io.fswatcher.fsevents", DISPATCH_QUEUE_SERIAL );
+	if ( !queue )
+		return false;
+	dispatch_queue_set_specific( queue, this, this, nullptr );
+
 	CFStringRef CFDirectory =
 		CFStringCreateWithCString( NULL, Directory.c_str(), kCFStringEncodingUTF8 );
+	if ( !CFDirectory )
+		return false;
 	CFArrayRef CFDirectoryArray = CFArrayCreate( NULL, (const void**)&CFDirectory, 1, NULL );
+	if ( !CFDirectoryArray ) {
+		CFRelease( CFDirectory );
+		return false;
+	}
 
 	Uint32 streamFlags = kFSEventStreamCreateFlagNone;
 
@@ -43,23 +70,27 @@ void WatcherFSEvents::init() {
 	ctx.release = NULL;
 	ctx.copyDescription = NULL;
 
-	dispatch_queue_t queue = dispatch_queue_create( NULL, NULL );
-
 	FSStream =
 		FSEventStreamCreate( kCFAllocatorDefault, &FileWatcherFSEvents::FSEventCallback, &ctx,
 							 CFDirectoryArray, kFSEventStreamEventIdSinceNow, 0., streamFlags );
 
-	FSEventStreamSetDispatchQueue( FSStream, queue );
-
-	FSEventStreamStart( FSStream );
-
 	CFRelease( CFDirectoryArray );
 	CFRelease( CFDirectory );
+	if ( !FSStream )
+		return false;
+	FSEventStreamSetDispatchQueue( FSStream, queue );
+	if ( !FSEventStreamStart( FSStream ) ) {
+		FSEventStreamInvalidate( FSStream );
+		return false;
+	}
+	return true;
 }
 
 void WatcherFSEvents::sendFileAction( WatchID watchid, const std::string& dir,
 									  const std::string& filename, Action action,
 									  std::string oldFilename ) {
+	if ( !Listener )
+		return;
 	Listener->handleFileAction( watchid, FileSystem::precomposeFileName( dir ),
 								FileSystem::precomposeFileName( filename ), action,
 								FileSystem::precomposeFileName( oldFilename ) );
@@ -67,6 +98,8 @@ void WatcherFSEvents::sendFileAction( WatchID watchid, const std::string& dir,
 
 void WatcherFSEvents::sendMissedFileActions( WatchID watchid,
 											 const std::string& dir) {
+	if ( !Listener )
+		return;
 	Listener->handleMissedFileActions( watchid,
 									   FileSystem::precomposeFileName( dir ) );
 }

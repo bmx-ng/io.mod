@@ -121,7 +121,7 @@ FileWatcherFSEvents::~FileWatcherFSEvents() {
 	for ( ; iter != mWatches.end(); ++iter ) {
 		WatcherFSEvents* watch = iter->second;
 
-		efSAFE_DELETE( watch );
+		watch->close();
 	}
 }
 
@@ -171,7 +171,10 @@ WatchID FileWatcherFSEvents::addWatch( const std::string& directory, FileWatchLi
 		getOptionValue( options, Option::MacModifiedFilter, efswFSEventsModified );
 	pWatch->SanitizeEvents = getOptionValue( options, Option::MacSanitizeEvents, 0 ) != 0;
 
-	pWatch->init();
+	if ( !pWatch->init() ) {
+		delete pWatch;
+		return Errors::Log::createLastError( Errors::WatcherFailed, dir );
+	}
 
 	{
 		Lock lock( mWatchesLock );
@@ -192,7 +195,9 @@ void FileWatcherFSEvents::removeWatch( const std::string& directory ) {
 
 	for ( ; iter != mWatches.end(); ++iter ) {
 		if ( dir == iter->second->Directory ) {
-			removeWatch( iter->second->ID );
+			WatchID id = iter->second->ID;
+			lock.unlock();
+			removeWatch( id );
 			return;
 		}
 	}
@@ -209,10 +214,11 @@ void FileWatcherFSEvents::removeWatch( WatchID watchid ) {
 	WatcherFSEvents* watch = iter->second;
 
 	mWatches.erase( iter );
+	lock.unlock();
 
 	efDEBUG( "Removed watch %s\n", watch->Directory.c_str() );
 
-	efSAFE_DELETE( watch );
+	watch->close();
 }
 
 void FileWatcherFSEvents::watch() {}

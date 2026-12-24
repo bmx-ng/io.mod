@@ -4,3 +4,7 @@
 *.a
 *.i
 *.i2
+
+*.bmxbuild
+*.bmxbuild.stamp
+.generics/

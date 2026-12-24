@@ -7,6 +7,7 @@
 
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreServices/CoreServices.h>
+#include <dispatch/dispatch.h>
 #include <efsw/FileInfo.hpp>
 #include <efsw/WatcherGeneric.hpp>
 #include <unordered_set>
@@ -56,7 +57,9 @@ class WatcherFSEvents : public Watcher {
 
 	~WatcherFSEvents();
 
-	void init();
+	bool init();
+
+	void close();
 
 	void handleActions( std::vector<FSEvent>& events );
 
@@ -64,6 +67,7 @@ class WatcherFSEvents : public Watcher {
 
 	Atomic<FileWatcherFSEvents*> FWatcher;
 	FSEventStreamRef FSStream;
+	dispatch_queue_t queue = nullptr;
 	Uint64 ModifiedFlags{ efswFSEventsModified };
 	bool SanitizeEvents{ false };
 
