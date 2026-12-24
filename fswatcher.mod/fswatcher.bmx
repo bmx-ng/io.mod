@@ -58,6 +58,8 @@ Type TFsWatcher
 	Field shutdown:Int
 
 	Field thread:TThread
+	Field stateMutex:TMutex = TMutex.Create()
+	Field stateChanged:TCondVar = TCondVar.Create()
 
 	Rem
 	bbdoc: Creates a new #TFsWatcher instance.
@@ -72,10 +74,21 @@ Type TFsWatcher
 	Generic mode uses a polling-based approach to detect file changes, which may provide better compatibility on some platforms.
 	End Rem
 	Method New(genericMode:Int)
+		If Not stateMutex Or Not stateChanged Then
+			Throw New TFsWatcherException(EFSW_WATCHER_FAILED, "Could not initialise file watcher synchronisation")
+		End If
 		fswPtr = bmx_efsw_create(genericMode)
 		queuePtr = bmx_efsw_queue_create(Self)
 
-		thread = TThread.Create(_Run, Self)
+		If queuePtr Then thread = TThread.Create(_Run, Self)
+		If Not thread Then
+			bmx_efsw_release(fswPtr)
+			bmx_efsw_queue_free(queuePtr)
+			queuePtr = Null
+			fswPtr = Null
+			shutdown = True
+			Throw New TFsWatcherException(EFSW_WATCHER_FAILED, "Could not start the file watcher thread")
+		End If
 		thread.Detach()
 	End Method
 
@@ -86,15 +99,16 @@ Type TFsWatcher
 	Method AddWatch:LongInt(dir:TPath, recursive:Int, watcher:IDirWatchListener)
 
 		Local real:String = dir.Real().ToString()
-		Local watchId:LongInt = bmx_efsw_addwatch(fswPtr, real, recursive, queuePtr)
-
-		If watchId >= 0 Then
+		stateMutex.Lock()
+		Try
+			If shutdown Then Throw New TFsWatcherException(EFSW_WATCHER_FAILED, "File watcher is closed")
+			Local watchId:LongInt = bmx_efsw_addwatch(fswPtr, real, recursive, queuePtr)
+			If watchId < 0 Then Throw New TFsWatcherException(watchId, bmx_efsw_getlasterror())
 			watchers.Add(watchId, watcher)
-		Else
-			Throw New TFsWatcherException(watchId, bmx_efsw_getlasterror())
-		End If
-
-		Return watchId
+			Return watchId
+		Finally
+			stateMutex.Unlock()
+		End Try
 	End Method
 
 	Rem
@@ -108,50 +122,65 @@ Type TFsWatcher
 	bbdoc: Removes the watch with the specified watch ID.
 	End Rem
 	Method RemoveWatch(watchId:LongInt)
-		bmx_efsw_removewatch_byid(fswPtr, watchId)
-		watchers.Remove(watchId)
+		stateMutex.Lock()
+		If Not shutdown Then
+			bmx_efsw_removewatch_byid(fswPtr, watchId)
+			watchers.Remove(watchId)
+		End If
+		stateMutex.Unlock()
 	End Method
 
 	Rem
 	bbdoc: Checks if the watcher is currently active and watching for changes.
 	End Rem
 	Method IsWatching:Int()
-		Return watching
+		stateMutex.Lock()
+		Local active:Int = watching
+		stateMutex.Unlock()
+		Return active
 	End Method
 
 	Rem
 	bbdoc: Starts the watcher's event loop, allowing it to begin processing file system events.
 	End Rem
 	Method Start()
-		bmx_efsw_watch(fswPtr)
-		watching = True
+		stateMutex.Lock()
+		If Not shutdown And Not watching Then
+			bmx_efsw_watch(fswPtr)
+			watching = True
+		End If
+		stateMutex.Unlock()
 	End Method
 
 	Rem
 	bbdoc: Closes and frees the resources associated with the watcher and stops its event loop.
+	about: When called from a listener, cleanup finishes after the listener returns.
 	End Rem
 	Method Close()
+		stateMutex.Lock()
 		shutdown = True
-
-		If fswPtr Then
-			bmx_efsw_release(fswPtr)
-			fswPtr = Null
+		watching = False
+		stateChanged.Broadcast()
+		' A listener runs on the polling thread and cannot wait for itself.
+		If queuePtr And TThread.Current() <> thread Then
+			While queuePtr
+				stateChanged.Wait(stateMutex)
+			Wend
 		End If
-
-		If queuePtr Then
-			bmx_efsw_queue_free(queuePtr)
-			queuePtr = Null
-		End If
+		stateMutex.Unlock()
 	End Method
 
 	Method Delete()
-		Self.Close()
+		' The lock and condition may already have been finalised after Close.
+		If queuePtr Then Self.Close()
 	End Method
 
 	Function _FileActionCallback(watcher:TFsWatcher, watchid:LongInt, dir:String, filename:String, action:EFsAction, oldFilename:String) { nomangle }
 
 		Local dirWatcher:IDirWatchListener
-		Local exists:Int = watcher.watchers.TryGetValue(watchid, dirWatcher)
+		watcher.stateMutex.Lock()
+		Local exists:Int = Not watcher.shutdown And watcher.watchers.TryGetValue(watchid, dirWatcher)
+		watcher.stateMutex.Unlock()
 
 		If Not exists Then
 			Return
@@ -175,12 +204,21 @@ Type TFsWatcher
 	End Function
 
 	Method Run()
+		stateMutex.Lock()
 		While Not shutdown
-			If Not bmx_efsw_queue_poll_events(queuePtr) Then
-				' if no events were processed, sleep briefly to avoid busy-waiting
-				Delay(100)
-			End If
-		End While
+			stateMutex.Unlock()
+			Local hadEvents:Int = bmx_efsw_queue_poll_events(queuePtr)
+			stateMutex.Lock()
+			If Not shutdown And Not hadEvents Then stateChanged.TimedWait(stateMutex, 100)
+		Wend
+
+		' Only the poller frees the queue, after all native producers have stopped.
+		bmx_efsw_release(fswPtr)
+		fswPtr = Null
+		bmx_efsw_queue_free(queuePtr)
+		queuePtr = Null
+		stateChanged.Broadcast()
+		stateMutex.Unlock()
 	End Method
 
 	Function _Run:Object(data:Object)
