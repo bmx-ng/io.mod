@@ -1,15 +1,15 @@
 ' Copyright (c) 2026 Bruce A Henderson
-' 
+'
 ' Permission is hereby granted, free of charge, to any person obtaining a copy
 ' of this software and associated documentation files (the "Software"), to deal
 ' in the Software without restriction, including without limitation the rights
 ' to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 ' copies of the Software, and to permit persons to whom the Software is
 ' furnished to do so, subject to the following conditions:
-' 
+'
 ' The above copyright notice and this permission notice shall be included in
 ' all copies or substantial portions of the Software.
-' 
+'
 ' THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 ' IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 ' FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -17,7 +17,7 @@
 ' LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 ' OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 ' THE SOFTWARE.
-' 
+'
 SuperStrict
 
 Rem
@@ -77,10 +77,14 @@ Type TFsWatcher
 		If Not stateMutex Or Not stateChanged Then
 			Throw New TFsWatcherException(EFSW_WATCHER_FAILED, "Could not initialise file watcher synchronisation")
 		End If
+
 		fswPtr = bmx_efsw_create(genericMode)
 		queuePtr = bmx_efsw_queue_create(Self)
 
-		If queuePtr Then thread = TThread.Create(_Run, Self)
+		If queuePtr Then
+			thread = TThread.Create(_Run, Self)
+		End If
+
 		If Not thread Then
 			bmx_efsw_release(fswPtr)
 			bmx_efsw_queue_free(queuePtr)
@@ -89,6 +93,7 @@ Type TFsWatcher
 			shutdown = True
 			Throw New TFsWatcherException(EFSW_WATCHER_FAILED, "Could not start the file watcher thread")
 		End If
+
 		thread.Detach()
 	End Method
 
@@ -101,9 +106,15 @@ Type TFsWatcher
 		Local real:String = dir.Real().ToString()
 		stateMutex.Lock()
 		Try
-			If shutdown Then Throw New TFsWatcherException(EFSW_WATCHER_FAILED, "File watcher is closed")
+			If shutdown Then
+				Throw New TFsWatcherException(EFSW_WATCHER_FAILED, "File watcher is closed")
+			End If
+
 			Local watchId:LongInt = bmx_efsw_addwatch(fswPtr, real, recursive, queuePtr)
-			If watchId < 0 Then Throw New TFsWatcherException(watchId, bmx_efsw_getlasterror())
+			If watchId < 0 Then
+				Throw New TFsWatcherException(watchId, bmx_efsw_getlasterror())
+			End If
+
 			watchers.Add(watchId, watcher)
 			Return watchId
 		Finally
@@ -127,6 +138,7 @@ Type TFsWatcher
 			bmx_efsw_removewatch_byid(fswPtr, watchId)
 			watchers.Remove(watchId)
 		End If
+
 		stateMutex.Unlock()
 	End Method
 
@@ -149,6 +161,7 @@ Type TFsWatcher
 			bmx_efsw_watch(fswPtr)
 			watching = True
 		End If
+
 		stateMutex.Unlock()
 	End Method
 
@@ -167,12 +180,15 @@ Type TFsWatcher
 				stateChanged.Wait(stateMutex)
 			Wend
 		End If
+
 		stateMutex.Unlock()
 	End Method
 
 	Method Delete()
 		' The lock and condition may already have been finalised after Close.
-		If queuePtr Then Self.Close()
+		If queuePtr Then
+			Self.Close()
+		End If
 	End Method
 
 	Function _FileActionCallback(watcher:TFsWatcher, watchid:LongInt, dir:String, filename:String, action:EFsAction, oldFilename:String) { nomangle }
@@ -209,7 +225,9 @@ Type TFsWatcher
 			stateMutex.Unlock()
 			Local hadEvents:Int = bmx_efsw_queue_poll_events(queuePtr)
 			stateMutex.Lock()
-			If Not shutdown And Not hadEvents Then stateChanged.TimedWait(stateMutex, 100)
+			If Not shutdown And Not hadEvents Then
+				stateChanged.TimedWait(stateMutex, 100)
+			End If
 		Wend
 
 		' Only the poller frees the queue, after all native producers have stopped.
@@ -240,14 +258,17 @@ Interface IDirWatchListener
 	bbdoc: Called when a file is added to the watched directory.
 	End Rem
 	Method Added(watchId:LongInt, dir:TPath, filename:TPath, oldFilename:TPath)
+
 	Rem
 	bbdoc: Called when a file is removed from the watched directory.
 	End Rem
 	Method Deleted(watchId:LongInt, dir:TPath, filename:TPath, oldFilename:TPath)
+
 	Rem
 	bbdoc: Called when a file within the watched directory is modified.
 	End Rem
 	Method Modified(watchId:LongInt, dir:TPath, filename:TPath, oldFilename:TPath)
+
 	Rem
 	bbdoc: Called when a file within the watched directory is moved or renamed.
 	End Rem
@@ -261,7 +282,7 @@ End Rem
 Type TFsWatcherException Extends TRuntimeException
 
 	Field errorCode:LongInt
-	
+
 	Method New(code:LongInt, error:String)
 		Self.errorCode = code
 		Self.error = error
