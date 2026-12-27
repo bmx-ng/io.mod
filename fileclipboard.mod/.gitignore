@@ -1,0 +1,7 @@
+*.bmxbuild
+*.bmxbuild.stamp
+.generics/
+/tests/file_clipboard
+/tests/file_clipboard.exe
+/examples/partial_cut
+/examples/partial_cut.exe

@@ -1,0 +1,8 @@
+*.bmxbuild
+*.bmxbuild.stamp
+/tests/trash
+/tests/trash.exe
+/tests/recovery
+/tests/recovery.exe
+/examples/move_to_trash
+/examples/move_to_trash.exe
